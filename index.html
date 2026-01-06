@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jastip Desa - Pesan Instan</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap');
+        body { font-family: 'Plus Jakarta Sans', sans-serif; overflow-x: hidden; }
+        .glass { background: rgba(255, 255, 255, 0.8); backdrop-filter: blur(12px); }
+        .animate-up { animation: slideUp 0.3s ease-out; }
+        @keyframes slideUp {
+            from { transform: translateY(20px); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+        .bg-dana { background-color: #008DFF; }
+        .account-card { transition: all 0.2s ease; border: 2px solid transparent; }
+        .account-active { border-color: #2563eb; background: #eff6ff; }
+    </style>
+</head>
+<body class="bg-[#F8FAFC]">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const Icon = ({ name, className = "w-5 h-5" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current && window.lucide) {
+                    window.lucide.createIcons({ targets: [iconRef.current] });
+                }
+            }, [name]);
+            return <i ref={iconRef} data-lucide={name} className={className}></i>;
+        };
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'jastip-desa-auto-v3';
+        let db = null;
+        let auth = null;
+
+        try {
+            if (typeof __firebase_config !== 'undefined') {
+                const config = JSON.parse(__firebase_config);
+                const app = firebase.initializeApp(config);
+                db = firebase.firestore();
+                auth = firebase.auth();
+            }
+        } catch (e) { console.error("Firebase Init Error", e); }
+
+        const STORES = [
+            { id: 1, name: 'Warung Makan Bahari', fee: 5000 },
+            { id: 2, name: 'Toko Kelontong Berkah', fee: 3000 },
+            { id: 3, name: 'Martabak 88', fee: 7000 },
+            { id: 4, name: 'Ayam Penyet Spesial', fee: 5000 }
+        ];
+
+        const App = () => {
+            const [role, setRole] = useState(null);
+            const [user, setUser] = useState(null);
+            const [orders, setOrders] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [targetDriver, setTargetDriver] = useState(null);
+            const [showAddAccount, setShowAddAccount] = useState(false);
+            const [checkoutData, setCheckoutData] = useState(null);
+            
+            const [driverAccounts, setDriverAccounts] = useState(() => {
+                const saved = localStorage.getItem('jastip_accounts');
+                return saved ? JSON.parse(saved) : [];
+            });
+
+            const [activeDriver, setActiveDriver] = useState(() => {
+                const saved = localStorage.getItem('jastip_active_slug');
+                return saved ? saved : null;
+            });
+
+            const currentAccount = driverAccounts.find(acc => acc.slug === activeDriver);
+
+            // Logika Pendeteksi Link Otomatis
+            useEffect(() => {
+                const checkUrlParams = async () => {
+                    const params = new URLSearchParams(window.location.search);
+                    const driverId = params.get('id');
+                    
+                    if (driverId && db) {
+                        setLoading(true);
+                        try {
+                            const doc = await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('drivers').doc(driverId).get();
+                            if (doc.exists) {
+                                setTargetDriver({ id: driverId, ...doc.data() });
+                                setRole('user'); // Langsung kunci ke role user jika ada ID di URL
+                            }
+                        } catch (err) { console.error(err); }
+                        setLoading(false);
+                    } else { 
+                        setLoading(false); 
+                    }
+                };
+                checkUrlParams();
+            }, []);
+
+            useEffect(() => {
+                if (!auth) return;
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await auth.signInWithCustomToken(__initial_auth_token);
+                        } else { await auth.signInAnonymously(); }
+                    } catch (e) { console.error(e); }
+                };
+                initAuth();
+                const unsub = auth?.onAuthStateChanged(u => setUser(u));
+                return () => unsub && unsub();
+            }, []);
+
+            useEffect(() => {
+                if (!db || !user) return;
+                const unsub = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('orders')
+                    .onSnapshot(snap => {
+                        const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                        setOrders(data.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)));
+                    }, (err) => console.error(err));
+                return () => unsub();
+            }, [user]);
+
+            const handleRegisterDriver = async (e) => {
+                e.preventDefault();
+                const name = e.target.name.value;
+                const phone = e.target.phone.value;
+                const dana = e.target.dana.value;
+                const formattedPhone = phone.startsWith('0') ? '62' + phone.slice(1) : phone;
+                const slug = name.replace(/\s+/g, '').toLowerCase() + Math.floor(1000 + Math.random() * 9000);
+
+                const driverData = { name, phone: formattedPhone, dana: dana, slug };
+                
+                if (db) {
+                    await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('drivers').doc(slug).set(driverData);
+                }
+                
+                const newAccounts = [...driverAccounts, driverData];
+                setDriverAccounts(newAccounts);
+                setActiveDriver(slug);
+                localStorage.setItem('jastip_accounts', JSON.stringify(newAccounts));
+                localStorage.setItem('jastip_active_slug', slug);
+                setShowAddAccount(false);
+            };
+
+            const switchAccount = (slug) => {
+                setActiveDriver(slug);
+                localStorage.setItem('jastip_active_slug', slug);
+            };
+
+            const handlePrepareCheckout = (e) => {
+                e.preventDefault();
+                const formData = new FormData(e.target);
+                const store = STORES.find(s => s.id == formData.get('storeId'));
+                
+                setCheckoutData({
+                    customerName: formData.get('customer'),
+                    custPhone: formData.get('custPhone'),
+                    items: formData.get('items'),
+                    address: formData.get('address'),
+                    store: store.name,
+                    fee: store.fee,
+                    driverPhone: targetDriver?.phone,
+                    driverName: targetDriver?.name,
+                    driverDana: targetDriver?.dana || 'Tidak Ada',
+                    driverSlug: targetDriver?.slug
+                });
+            };
+
+            const finalSubmitOrder = async () => {
+                if (!checkoutData || !db) return;
+
+                const order = {
+                    customerName: checkoutData.customerName,
+                    address: checkoutData.address,
+                    items: checkoutData.items,
+                    store: checkoutData.store,
+                    fee: checkoutData.fee,
+                    status: 'paid',
+                    timestamp: new Date().toISOString(),
+                    driverPhone: checkoutData.driverPhone,
+                    driverName: checkoutData.driverName,
+                    phone: checkoutData.custPhone
+                };
+
+                await db.collection('artifacts').doc(appId).collection('public').doc('data').collection('orders').add(order);
+
+                const waMsg = `*SUDAH BAYAR DANA - PESANAN JASTIP*\n\n*Penerima:* ${order.customerName}\n*Toko:* ${order.store}\n*Barang:* ${order.items}\n*Alamat:* ${order.address}\n*Ongkir:* ${formatIDR(order.fee)}\n\n_Saya sudah transfer ke DANA Anda. Mohon diproses!_`;
+                
+                window.open(`https://wa.me/${checkoutData.driverPhone}?text=${encodeURIComponent(waMsg)}`, '_blank');
+                
+                // Reset to show success or redirect
+                setCheckoutData(null);
+                alert("Pesanan berhasil dikirim ke Kurir!");
+            };
+
+            const copyShareLink = () => {
+                const link = `${window.location.origin}${window.location.pathname}?id=${currentAccount.slug}`;
+                const textArea = document.createElement("textarea");
+                textArea.value = link;
+                document.body.appendChild(textArea);
+                textArea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textArea);
+                alert("Link profil disalin! Bagikan ke warga agar langsung diarahkan ke form order.");
+            };
+
+            if (loading) return (
+                <div className="flex flex-col items-center justify-center h-screen space-y-4">
+                    <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                    <p className="font-bold text-slate-400">Menyiapkan Pesanan...</p>
+                </div>
+            );
+
+            // Tampilan Awal (Hanya jika tidak ada ID Kurir di link)
+            if (!role) {
+                return (
+                    <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-white animate-up">
+                        <div className="w-20 h-20 bg-blue-600 rounded-[2rem] flex items-center justify-center mb-6 shadow-2xl shadow-blue-200 text-white">
+                            <Icon name="shopping-bag" className="w-10 h-10" />
+                        </div>
+                        <h1 className="text-3xl font-extrabold text-slate-900 mb-1">Jastip Desa</h1>
+                        <p className="text-slate-400 mb-10 text-center text-sm">Titip belanja jadi makin praktis.</p>
+                        <div className="w-full max-w-sm space-y-3">
+                            <button onClick={() => setRole('user')} className="w-full bg-slate-50 border border-slate-100 p-5 rounded-3xl hover:border-blue-500 transition-all flex items-center gap-4">
+                                <div className="bg-blue-100 p-3 rounded-2xl text-blue-600"><Icon name="user" /></div>
+                                <div className="text-left font-bold text-slate-800">Saya Pemesan</div>
+                            </button>
+                            <button onClick={() => setRole('driver')} className="w-full bg-slate-50 border border-slate-100 p-5 rounded-3xl hover:border-orange-500 transition-all flex items-center gap-4">
+                                <div className="bg-orange-100 p-3 rounded-2xl text-orange-600"><Icon name="truck" /></div>
+                                <div className="text-left font-bold text-slate-800">Saya Kurir</div>
+                            </button>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="max-w-xl mx-auto min-h-screen pb-20">
+                    <header className="p-5 flex justify-between items-center sticky top-0 glass z-40 border-b border-slate-100">
+                        <div className="flex items-center gap-2 cursor-pointer" onClick={() => {window.location.href = window.location.pathname}}>
+                            <div className="bg-blue-600 p-1.5 rounded-lg text-white"><Icon name="box" className="w-4 h-4" /></div>
+                            <span className="font-extrabold text-slate-900">JastipDesa</span>
+                        </div>
+                        {/* Tombol menu kecil jika ingin pindah role secara manual */}
+                        <button onClick={() => setRole(null)} className="text-[10px] font-bold text-slate-400 uppercase tracking-widest bg-slate-100 px-3 py-1.5 rounded-full">Ganti Menu</button>
+                    </header>
+
+                    <main className="p-5">
+                        {role === 'driver' ? (
+                            <div className="space-y-6 animate-up">
+                                {/* Tampilan Kurir (Sama seperti sebelumnya) */}
+                                {driverAccounts.length === 0 || showAddAccount ? (
+                                    <div className="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm">
+                                        <h2 className="text-xl font-extrabold text-slate-800 mb-6">Daftar Kurir</h2>
+                                        <form onSubmit={handleRegisterDriver} className="space-y-4">
+                                            <div className="space-y-1">
+                                                <label className="text-[10px] font-bold text-slate-400 ml-2">Nama Kurir</label>
+                                                <input name="name" placeholder="Mas Agus" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold" />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="text-[10px] font-bold text-slate-400 ml-2">WA (Gunakan 08...)</label>
+                                                <input name="phone" placeholder="08xxxx" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold" />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="text-[10px] font-bold text-slate-400 ml-2">No. DANA Pembayaran</label>
+                                                <input name="dana" placeholder="08xxxx" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold" />
+                                            </div>
+                                            <button className="w-full bg-blue-600 text-white py-4 rounded-2xl font-extrabold">Simpan Akun</button>
+                                        </form>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-6">
+                                        <div className="bg-slate-900 p-6 rounded-[2rem] text-white shadow-xl">
+                                            <div className="flex justify-between items-start mb-4">
+                                                <div>
+                                                    <p className="text-[10px] font-bold text-blue-400 uppercase mb-1">Halo, {currentAccount?.name}</p>
+                                                    <h2 className="text-xl font-extrabold">Siap Melayani</h2>
+                                                </div>
+                                                <button onClick={() => setShowAddAccount(true)} className="bg-white/10 p-2 rounded-xl"><Icon name="plus" /></button>
+                                            </div>
+                                            <button onClick={copyShareLink} className="w-full bg-white text-slate-900 py-3.5 rounded-xl font-extrabold text-[11px] uppercase flex items-center justify-center gap-2">
+                                                <Icon name="share-2" className="w-3 h-3" /> Salin Link Order Otomatis
+                                            </button>
+                                        </div>
+
+                                        <h2 className="text-lg font-extrabold text-slate-800 px-1">Daftar Antrean</h2>
+                                        <div className="space-y-4">
+                                            {orders.filter(o => o.driverPhone === currentAccount?.phone).map(o => (
+                                                <div key={o.id} className="bg-white p-5 rounded-[2rem] border border-slate-100 shadow-sm space-y-3 relative overflow-hidden">
+                                                    <div className="flex justify-between">
+                                                        <div className="flex gap-3">
+                                                            <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center font-black">{o.customerName[0]}</div>
+                                                            <div>
+                                                                <p className="font-bold text-slate-800">{o.customerName}</p>
+                                                                <p className="text-[10px] font-bold text-slate-400 uppercase">{o.store}</p>
+                                                            </div>
+                                                        </div>
+                                                        {o.status === 'paid' && (
+                                                            <span className="text-[8px] font-black text-white bg-emerald-500 px-3 py-1 rounded-full h-fit uppercase">Sudah Bayar DANA</span>
+                                                        )}
+                                                    </div>
+                                                    <p className="text-xs font-bold text-slate-700 bg-slate-50 p-3 rounded-xl">{o.items}</p>
+                                                    <button onClick={() => window.open(`https://wa.me/${o.phone}`)} className="w-full border border-emerald-500 text-emerald-600 py-3 rounded-xl font-bold text-[10px] uppercase">Chat Pelanggan</button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="animate-up">
+                                {checkoutData ? (
+                                    <div className="bg-white p-8 rounded-[3rem] shadow-xl border border-slate-100 text-center animate-up">
+                                        <div className="w-16 h-16 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                                            <Icon name="wallet" className="w-8 h-8" />
+                                        </div>
+                                        <h2 className="text-2xl font-black text-slate-800 mb-6">Bayar Ongkir</h2>
+                                        
+                                        <div className="bg-dana p-6 rounded-3xl text-white mb-6">
+                                            <p className="text-[10px] font-bold uppercase opacity-80 mb-2">Kirim DANA Ke:</p>
+                                            <div className="text-2xl font-black mb-4 tracking-wider">{checkoutData.driverDana}</div>
+                                            <div className="flex justify-between items-center bg-black/10 p-3 rounded-xl">
+                                                <span className="text-xs font-bold">Total Ongkir:</span>
+                                                <span className="text-xl font-black">{formatIDR(checkoutData.fee)}</span>
+                                            </div>
+                                        </div>
+
+                                        <button onClick={finalSubmitOrder} className="w-full bg-emerald-500 text-white py-5 rounded-2xl font-black text-sm uppercase shadow-lg shadow-emerald-100 flex items-center justify-center gap-3">
+                                            <Icon name="check-circle" className="w-5 h-5" /> Konfirmasi & Kirim Pesanan
+                                        </button>
+                                        <button onClick={() => setCheckoutData(null)} className="mt-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest">Kembali</button>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-5">
+                                        {targetDriver && (
+                                            <div className="bg-blue-600 p-5 rounded-[2rem] text-white flex items-center justify-between shadow-lg shadow-blue-100">
+                                                <div className="flex items-center gap-4">
+                                                    <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-md text-white"><Icon name="user-check" /></div>
+                                                    <div>
+                                                        <p className="text-[9px] font-bold uppercase opacity-70">Melayani Anda</p>
+                                                        <p className="text-md font-extrabold leading-none">{targetDriver.name}</p>
+                                                    </div>
+                                                </div>
+                                                <div className="bg-white/10 px-3 py-1.5 rounded-xl border border-white/20">
+                                                    <p className="text-[8px] font-bold uppercase opacity-80">No. DANA</p>
+                                                    <p className="text-[10px] font-black">{targetDriver.dana}</p>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        <div className="bg-white p-6 rounded-[2.5rem] shadow-sm border border-slate-100">
+                                            <h2 className="text-xl font-extrabold text-slate-800 mb-6 text-center">Formulir Pesanan</h2>
+                                            <form onSubmit={handlePrepareCheckout} className="space-y-4">
+                                                <div className="grid grid-cols-2 gap-3">
+                                                    <input name="customer" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold text-xs outline-none" placeholder="Nama Anda" />
+                                                    <input name="custPhone" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold text-xs outline-none" placeholder="No. WA Anda" />
+                                                </div>
+                                                <select name="storeId" className="w-full p-4 bg-slate-50 rounded-2xl font-bold text-xs outline-none appearance-none">
+                                                    {STORES.map(s => <option key={s.id} value={s.id}>{s.name} (+{formatIDR(s.fee)})</option>)}
+                                                </select>
+                                                <textarea name="items" rows="3" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold text-xs outline-none" placeholder="Apa yang ingin dititip? (Contoh: Bakso 2 bungkus, Es Teh 2)"></textarea>
+                                                <textarea name="address" rows="2" required className="w-full p-4 bg-slate-50 rounded-2xl font-bold text-xs outline-none" placeholder="Alamat pengiriman..."></textarea>
+                                                <button className="w-full bg-blue-600 text-white py-4 rounded-2xl font-extrabold shadow-lg uppercase text-[11px]">Selesaikan & Bayar Ongkir</button>
+                                            </form>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const formatIDR = (n) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n);
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
